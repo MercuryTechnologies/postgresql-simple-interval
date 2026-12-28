@@ -79,14 +79,14 @@ jobs:
         name: Install MSYS2 PostgreSQL client library
         shell: pwsh
         run: |
-          & "$env:GHCUP_MSYS2\usr\bin\bash.exe" -lc "pacman -S --noconfirm mingw-w64-x86_64-postgresql mingw-w64-x86_64-pkgconf"
+          & "$env:GHCUP_MSYS2\usr\bin\bash.exe" -lc "pacman -S --noconfirm mingw-w64-clang-x86_64-postgresql mingw-w64-clang-x86_64-pkgconf"
           $newPath = ($env:PATH.Split(';') | Where-Object { $_ -notlike '*Strawberry*' }) -join ';'
-          $msys2Bin = "$env:GHCUP_MSYS2\mingw64\bin"
+          $msys2Bin = "$env:GHCUP_MSYS2\clang64\bin"
           $pgBin = "C:\Program Files\PostgreSQL\${{ matrix.postgres }}\bin"
           echo "PATH=$msys2Bin;$pgBin;$newPath" >> $env:GITHUB_ENV
           echo "$msys2Bin" >> $env:GITHUB_PATH
           echo "$pgBin" >> $env:GITHUB_PATH
-          echo "PKG_CONFIG_PATH=$env:GHCUP_MSYS2\mingw64\lib\pkgconfig" >> $env:GITHUB_ENV
+          echo "PKG_CONFIG_PATH=$env:GHCUP_MSYS2\clang64\lib\pkgconfig" >> $env:GITHUB_ENV
 
       - run: cabal configure ${{ env.DOCUMENTATION }} --enable-tests --flags=pedantic ${{ env.WINDOWS_FLAGS }} --jobs
       - run: cat cabal.project.local
