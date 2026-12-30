@@ -688,7 +688,15 @@ parseSqlStandard = do
         months_ <- Months <$> A.decimal
         pure $ negateComponentsWhen (sign == "-") [years, months_]
   let parseDays = (: []) . Days <$> A.signed A.decimal
-  let parsers = [parseYearsAndMonths, parseTime, parseDays]
+  -- When the days are negative and the time after them has no sign, the time is
+  -- negative too. PostgreSQL writes one sign for the whole interval unless it
+  -- has mixed signs or a year-month part.
+  let parseNegativeDaysAndTime = do
+        days_ <- Days <$> ("-" *> A.decimal <* " ")
+        Monad.guard . A.isDigit =<< A.peekChar'
+        time <- parseTime
+        pure $ negateComponentsWhen True (days_ : time)
+  let parsers = [parseYearsAndMonths, parseTime, parseNegativeDaysAndTime, parseDays]
   mconcat <$> A.sepBy1 (A.choice parsers) " "
 
 parseTime :: A.Parser [Component]
