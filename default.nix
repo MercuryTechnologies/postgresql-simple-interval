@@ -1,11 +1,11 @@
 let
-  # nixos-25.05
+  # nixos-26.11
   pkgs = import (builtins.fetchTarball {
-    url = "https://github.com/NixOS/nixpkgs/archive/ac62194c3917d5f474c1a844b6fd6da2db95077d.tar.gz";
-    sha256 = "0v6bd1xk8a2aal83karlvc853x44dg1n4nk08jg3dajqyy0s98np";
+    url = "https://github.com/NixOS/nixpkgs/archive/2b3e32f383b898dd2d63f0133062d3f176925674.tar.gz";
+    sha256 = "01vk6bbz23c360lflr50vjyx7j0phlmzid2h3jmp3l770wpxspq1";
   }) { };
   hs = pkgs.haskell;
-  ghc = hs.packages.ghc98;
+  ghc = hs.packages.ghc912;
 in
 ghc.developPackage {
   root = ./.;
@@ -18,7 +18,7 @@ ghc.developPackage {
       ghc.hlint
       ghc.ormolu
       pkgs.nixd
-      pkgs.nixfmt-rfc-style
+      pkgs.nixfmt
       pkgs.pinact
       pkgs.pkg-config
       pkgs.postgresql
