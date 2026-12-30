@@ -464,16 +464,18 @@ intoTime x =
 -- >>> fromTime mempty 9223372036854.775808
 -- Nothing
 --
--- Note that this truncates extra precision.
+-- Note that this truncates extra precision toward zero.
 --
 -- >>> fromTime mempty 0.0000009
+-- Just (MkInterval {months = 0, days = 0, microseconds = 0})
+-- >>> fromTime mempty (-0.0000009)
 -- Just (MkInterval {months = 0, days = 0, microseconds = 0})
 fromTime :: Time.CalendarDiffDays -> Time.NominalDiffTime -> Maybe Interval
 fromTime x y =
   MkInterval
     <$> Bits.toIntegralSized (Time.cdMonths x)
     <*> Bits.toIntegralSized (Time.cdDays x)
-    <*> Bits.toIntegralSized (fromMicro . realToFrac $ Time.nominalDiffTimeToSeconds y)
+    <*> Bits.toIntegralSized (truncateToMicroseconds $ Time.nominalDiffTimeToSeconds y)
 
 -- | Like 'fromTime' but uses saturating arithmetic rather than returning
 -- 'Maybe'.
@@ -481,19 +483,21 @@ fromTime x y =
 -- >>> fromTimeSaturating ('Time.CalendarDiffDays' 1 2) 3
 -- MkInterval {months = 1, days = 2, microseconds = 3000000}
 -- >>> fromTimeSaturating mempty 9223372036854.775808
--- MkInterval {months = 1, days = 2, microseconds = 9223372036854775807}
+-- MkInterval {months = 0, days = 0, microseconds = 9223372036854775807}
 fromTimeSaturating :: Time.CalendarDiffDays -> Time.NominalDiffTime -> Interval
 fromTimeSaturating x y =
   MkInterval
     (toIntegralSaturating $ Time.cdMonths x)
     (toIntegralSaturating $ Time.cdDays x)
-    (toIntegralSaturating . fromMicro . realToFrac $ Time.nominalDiffTimeToSeconds y)
+    (toIntegralSaturating . truncateToMicroseconds $ Time.nominalDiffTimeToSeconds y)
 
 intoMicro :: Integer -> Fixed.Micro
 intoMicro = Fixed.MkFixed
 
-fromMicro :: Fixed.Micro -> Integer
-fromMicro (Fixed.MkFixed x) = x
+-- | Converts seconds into whole microseconds, truncating toward zero. Note that
+-- 'realToFrac' would round toward negative infinity instead.
+truncateToMicroseconds :: Fixed.Pico -> Integer
+truncateToMicroseconds (Fixed.MkFixed picoseconds) = quot picoseconds 1000000
 
 -- | Scales an interval by the given ratio.
 --
