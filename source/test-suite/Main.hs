@@ -15,6 +15,7 @@ import qualified Database.PostgreSQL.Simple as Postgres
 import qualified Database.PostgreSQL.Simple.Interval.Unstable as I
 import qualified Database.PostgreSQL.Simple.ToField as Postgres
 import qualified Test.Hspec as H
+import qualified Test.QuickCheck as QuickCheck
 
 main :: IO ()
 main = H.hspec spec
@@ -113,6 +114,9 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
     H.it "succeeds" $ do
       I.fromMillisecondsLiteral @1 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 1e3
 
+    H.it "succeeds with the maximum" $ do
+      I.fromMillisecondsLiteral @9223372036854775 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 9223372036854775000
+
   H.describe "fromSeconds" $ do
     H.it "succeeds with no overflow" $ do
       I.fromSeconds 1 `H.shouldBe` Just (I.MkInterval 0 0 1e6)
@@ -130,6 +134,9 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
   H.describe "fromSecondsLiteral" $ do
     H.it "succeeds" $ do
       I.fromSecondsLiteral @1 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 1e6
+
+    H.it "succeeds with the maximum" $ do
+      I.fromSecondsLiteral @9223372036854 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 9223372036854000000
 
   H.describe "fromMinutes" $ do
     H.it "succeeds with no overflow" $ do
@@ -149,6 +156,9 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
     H.it "succeeds" $ do
       I.fromMinutesLiteral @1 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 60e6
 
+    H.it "succeeds with the maximum" $ do
+      I.fromMinutesLiteral @153722867280 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 9223372036800000000
+
   H.describe "fromHours" $ do
     H.it "succeeds with no overflow" $ do
       I.fromHours 1 `H.shouldBe` Just (I.MkInterval 0 0 3600e6)
@@ -166,6 +176,9 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
   H.describe "fromHoursLiteral" $ do
     H.it "succeeds" $ do
       I.fromHoursLiteral @1 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 3600e6
+
+    H.it "succeeds with the maximum" $ do
+      I.fromHoursLiteral @2562047788 Proxy.Proxy `H.shouldBe` I.MkInterval 0 0 9223372036800000000
 
   H.describe "fromDays" $ do
     H.it "works" $ do
@@ -189,6 +202,9 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
     H.it "succeeds" $ do
       I.fromWeeksLiteral @1 Proxy.Proxy `H.shouldBe` I.MkInterval 0 7 0
 
+    H.it "succeeds with the maximum" $ do
+      I.fromWeeksLiteral @306783378 Proxy.Proxy `H.shouldBe` I.MkInterval 0 2147483646 0
+
   H.describe "fromMonths" $ do
     H.it "works" $ do
       I.fromMonths 1 `H.shouldBe` I.MkInterval 1 0 0
@@ -210,6 +226,9 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
   H.describe "fromYearsLiteral" $ do
     H.it "succeeds" $ do
       I.fromYearsLiteral @1 Proxy.Proxy `H.shouldBe` I.MkInterval 12 0 0
+
+    H.it "succeeds with the maximum" $ do
+      I.fromYearsLiteral @178956970 Proxy.Proxy `H.shouldBe` I.MkInterval 2147483640 0 0
 
   H.describe "negate" $ do
     H.it "succeeds with no overflow" $ do
@@ -447,6 +466,22 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
         let actual = Attoparsec.parseOnly I.parse input
         actual `H.shouldBe` Right interval
 
+  H.describe "generated intervals" $ do
+    H.it "round trip through render and parse" $ do
+      QuickCheck.forAll genInterval $ \interval -> do
+        let input = LazyByteString.toStrict . Builder.toLazyByteString $ I.render interval
+        Attoparsec.parseOnly I.parse input `H.shouldBe` Right interval
+
+    -- Connecting is slow, so share one connection between all of the intervals.
+    H.aroundAll (Postgres.withConnect Postgres.defaultConnectInfo) $ do
+      Monad.forM_ intervalStyles $ \(style, _) -> do
+        H.it ("round trip through PostgreSQL with style " <> show style) $ \connection -> do
+          QuickCheck.forAll genInterval $ \interval -> do
+            actual <- Postgres.withTransaction connection $ do
+              Monad.void $ Postgres.execute connection "set local intervalstyle = ?" [style]
+              Postgres.query connection "select ?" [interval]
+            actual `H.shouldBe` [Postgres.Only interval]
+
   H.describe "integration" $ do
     Monad.forM_ intervalStyles $ \(style, field) -> do
       H.describe ("with style " <> show style) $ do
@@ -458,6 +493,20 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
                 Monad.void $ Postgres.execute connection "set local intervalstyle = ?" [style]
                 Postgres.query connection "select ?" [interval]
               actual `H.shouldBe` [Postgres.Only interval]
+
+genInterval :: QuickCheck.Gen I.Interval
+genInterval = I.MkInterval <$> genIntegral <*> genIntegral <*> genIntegral
+
+-- | Generates numbers from the entire range of the type. Small numbers and the
+-- bounds are unlikely to come up that way, so this also generates them
+-- separately.
+genIntegral :: (Bounded a, Integral a) => QuickCheck.Gen a
+genIntegral =
+  QuickCheck.oneof
+    [ QuickCheck.chooseBoundedIntegral (minBound, maxBound),
+      QuickCheck.arbitrarySizedIntegral,
+      QuickCheck.elements [minBound, maxBound]
+    ]
 
 data IntervalStyle
   = Iso8601
