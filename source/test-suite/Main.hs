@@ -540,7 +540,15 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
   H.describe "integration" $ do
     Monad.forM_ intervalStyles $ \(style, field) -> do
       H.describe ("with style " <> show style) $ do
-        Monad.forM_ (examples <> infiniteExamples) $ \example -> do
+        Monad.forM_ infinities $ \(name, infinity, _) -> do
+          H.it ("round trips " <> name) $ do
+            Postgres.withConnect Postgres.defaultConnectInfo $ \connection -> do
+              actual <- Postgres.withTransaction connection $ do
+                Monad.void $ Postgres.execute connection "set local intervalstyle = ?" [style]
+                Postgres.query connection "select ?" [infinity]
+              actual `H.shouldBe` [Postgres.Only infinity]
+
+        Monad.forM_ examples $ \example -> do
           H.it ("round trips " <> show (field example)) $ do
             Postgres.withConnect Postgres.defaultConnectInfo $ \connection -> do
               let interval = exampleInterval example
