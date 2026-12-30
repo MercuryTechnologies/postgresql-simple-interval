@@ -19,6 +19,7 @@ import qualified Data.ByteString.Lazy as LazyByteString
 import qualified Data.Fixed as Fixed
 import qualified Data.Function as Function
 import qualified Data.Int as Int
+import qualified Data.Maybe as Maybe
 import qualified Data.Scientific as Scientific
 import qualified Data.Text as Text
 import qualified Data.Time as Time
@@ -98,19 +99,32 @@ instance Persist.PersistFieldSql Interval where
 zero :: Interval
 zero = MkInterval 0 0 0
 
--- | The biggest possible interval.
+-- | The biggest possible interval. PostgreSQL 17 and later treat this value as
+-- infinity rather than as a number, and so does the arithmetic in this module.
+-- See 'add', 'Database.PostgreSQL.Simple.Interval.Unstable.negate', and
+-- 'scale'.
 --
 -- >>> infinity
 -- MkInterval {months = 2147483647, days = 2147483647, microseconds = 9223372036854775807}
 infinity :: Interval
 infinity = MkInterval maxBound maxBound maxBound
 
--- | The smallest possible interval.
+-- | The smallest possible interval. This is the opposite of 'infinity'.
 --
 -- >>> negativeInfinity
 -- MkInterval {months = -2147483648, days = -2147483648, microseconds = -9223372036854775808}
 negativeInfinity :: Interval
 negativeInfinity = MkInterval minBound minBound minBound
+
+-- | Returns 'False' for 'infinity' and 'negativeInfinity', and 'True' for
+-- everything else.
+--
+-- >>> isFinite zero
+-- True
+-- >>> isFinite infinity
+-- False
+isFinite :: Interval -> Bool
+isFinite x = x /= infinity && x /= negativeInfinity
 
 -- | Creates an interval from a number of microseconds.
 --
@@ -391,6 +405,18 @@ fromYearsLiteral =
 -- Just (MkInterval {months = -1, days = -2, microseconds = -3})
 -- >>> negate (MkInterval (-2147483648) 0 0)
 -- Nothing
+--
+-- Negating an infinity gives the opposite infinity.
+--
+-- >>> negate infinity == Just negativeInfinity
+-- True
+-- >>> negate negativeInfinity == Just infinity
+-- True
+--
+-- Returns 'Nothing' if negating a finite interval would give an infinity.
+--
+-- >>> negate (MkInterval (-2147483647) (-2147483647) (-9223372036854775807))
+-- Nothing
 negate :: Interval -> Maybe Interval
 negate = scale (-1)
 
@@ -401,6 +427,8 @@ negate = scale (-1)
 -- MkInterval {months = -1, days = -2, microseconds = -3}
 -- >>> negateSaturating (MkInterval (-2147483648) 0 0)
 -- MkInterval {months = 2147483647, days = 0, microseconds = 0}
+-- >>> negateSaturating infinity == negativeInfinity
+-- True
 negateSaturating :: Interval -> Interval
 negateSaturating = scaleSaturating (-1)
 
@@ -410,8 +438,38 @@ negateSaturating = scaleSaturating (-1)
 -- Just (MkInterval {months = 1, days = 2, microseconds = 0})
 -- >>> add (fromDays 2147483647) (fromDays 1)
 -- Nothing
+--
+-- Adding a finite interval to an infinity, or an infinity to itself, gives that
+-- infinity. Adding opposite infinities is undefined, so it returns 'Nothing'.
+--
+-- >>> add infinity (fromDays 1) == Just infinity
+-- True
+-- >>> add infinity infinity == Just infinity
+-- True
+-- >>> add infinity negativeInfinity
+-- Nothing
+--
+-- Returns 'Nothing' if adding finite intervals would give an infinity.
+--
+-- >>> add (MkInterval 2147483647 2147483647 0) (fromMicroseconds 9223372036854775807)
+-- Nothing
 add :: Interval -> Interval -> Maybe Interval
-add x y =
+add x y
+  | isFinite x && isFinite y = Monad.mfilter isFinite $ addComponents x y
+  | otherwise = addInfinite x y
+
+-- | Adds two intervals when at least one of them is infinite. Returns 'Nothing'
+-- if they are opposite infinities.
+addInfinite :: Interval -> Interval -> Maybe Interval
+addInfinite x y
+  | isFinite x = Just y
+  | isFinite y || x == y = Just x
+  | otherwise = Nothing
+
+-- | Adds each component of two intervals, without treating infinities
+-- specially. Returns 'Nothing' if any component would overflow.
+addComponents :: Interval -> Interval -> Maybe Interval
+addComponents x y =
   let safeAdd :: (Bits.Bits a, Integral a) => a -> a -> Maybe a
       safeAdd n = Bits.toIntegralSized . Function.on (+) toInteger n
    in MkInterval
@@ -425,14 +483,24 @@ add x y =
 -- MkInterval {months = 1, days = 2, microseconds = 0}
 -- >>> addSaturating (fromDays 2147483647) (fromDays 1)
 -- MkInterval {months = 0, days = 2147483647, microseconds = 0}
+--
+-- Infinities behave the same as with 'add', except that adding opposite
+-- infinities gives 'zero'.
+--
+-- >>> addSaturating infinity (fromDays (-1)) == infinity
+-- True
+-- >>> addSaturating infinity negativeInfinity
+-- MkInterval {months = 0, days = 0, microseconds = 0}
 addSaturating :: Interval -> Interval -> Interval
-addSaturating x y =
-  let safeAdd :: (Bounded a, Integral a) => a -> a -> a
-      safeAdd n = toIntegralSaturating . Function.on (+) toInteger n
-   in MkInterval
-        (Function.on safeAdd months x y)
-        (Function.on safeAdd days x y)
-        (Function.on safeAdd microseconds x y)
+addSaturating x y
+  | isFinite x && isFinite y =
+      let safeAdd :: (Bounded a, Integral a) => a -> a -> a
+          safeAdd n = toIntegralSaturating . Function.on (+) toInteger n
+       in MkInterval
+            (Function.on safeAdd months x y)
+            (Function.on safeAdd days x y)
+            (Function.on safeAdd microseconds x y)
+  | otherwise = Maybe.fromMaybe zero $ addInfinite x y
 
 -- | Converts an interval into types from the @time@ library. See 'fromTime'
 -- for the opposite conversion.
@@ -544,30 +612,65 @@ truncateToMicroseconds (Fixed.MkFixed picoseconds) = quot picoseconds 1000000
 -- Just (Just (MkInterval {months = 0, days = 0, microseconds = 0}))
 -- >>> fmap (scale 2) (scale 0.5 (MkInterval 1 0 0))
 -- Just (Just (MkInterval {months = 0, days = 30, microseconds = 0}))
+--
+-- Scaling an infinity by a positive ratio gives the same infinity, and by a
+-- negative ratio gives the opposite infinity. Scaling an infinity by zero is
+-- undefined, so it returns 'Nothing'.
+--
+-- >>> scale 0.5 infinity == Just infinity
+-- True
+-- >>> scale (-2) infinity == Just negativeInfinity
+-- True
+-- >>> scale 0 infinity
+-- Nothing
+--
+-- Returns 'Nothing' if scaling a finite interval would give an infinity.
+--
+-- >>> scale (-1) (MkInterval (-2147483647) (-2147483647) (-9223372036854775807))
+-- Nothing
 scale :: Rational -> Interval -> Maybe Interval
-scale r i = do
-  let (m :: Integer, mf) = properFraction . (*) r . toRational $ months i
-  let (d :: Integer, uf) = properFraction . (+) (mf * 30) . (*) r . toRational $ days i
-  let u :: Integer = round . (+) (uf * 86400000000) . (*) r . toRational $ microseconds i
-  MkInterval
-    <$> Bits.toIntegralSized m
-    <*> Bits.toIntegralSized d
-    <*> Bits.toIntegralSized u
+scale r i
+  | isFinite i = Monad.mfilter isFinite $ do
+      let (m :: Integer, mf) = properFraction . (*) r . toRational $ months i
+      let (d :: Integer, uf) = properFraction . (+) (mf * 30) . (*) r . toRational $ days i
+      let u :: Integer = round . (+) (uf * 86400000000) . (*) r . toRational $ microseconds i
+      MkInterval
+        <$> Bits.toIntegralSized m
+        <*> Bits.toIntegralSized d
+        <*> Bits.toIntegralSized u
+  | otherwise = scaleInfinite r i
+
+-- | Scales an infinite interval. Returns 'Nothing' if the ratio is zero.
+scaleInfinite :: Rational -> Interval -> Maybe Interval
+scaleInfinite r i = case compare r 0 of
+  LT -> Just $ if i == infinity then negativeInfinity else infinity
+  EQ -> Nothing
+  GT -> Just i
 
 -- | Like 'scale' but uses saturating arithmetic rather than returning
 -- 'Nothing' on overflow.
 --
 -- >>> scaleSaturating 2 (MkInterval 0 0 4611686018427387904)
 -- MkInterval {months = 0, days = 0, microseconds = 9223372036854775807}
+--
+-- Infinities behave the same as with 'scale', except that scaling an infinity
+-- by zero gives 'zero'.
+--
+-- >>> scaleSaturating 0.5 infinity == infinity
+-- True
+-- >>> scaleSaturating 0 infinity
+-- MkInterval {months = 0, days = 0, microseconds = 0}
 scaleSaturating :: Rational -> Interval -> Interval
-scaleSaturating r i =
-  let (m :: Integer, mf) = properFraction . (*) r . toRational $ months i
-      (d :: Integer, uf) = properFraction . (+) (mf * 30) . (*) r . toRational $ days i
-      u :: Integer = round . (+) (uf * 86400000000) . (*) r . toRational $ microseconds i
-   in MkInterval
-        (toIntegralSaturating m)
-        (toIntegralSaturating d)
-        (toIntegralSaturating u)
+scaleSaturating r i
+  | isFinite i =
+      let (m :: Integer, mf) = properFraction . (*) r . toRational $ months i
+          (d :: Integer, uf) = properFraction . (+) (mf * 30) . (*) r . toRational $ days i
+          u :: Integer = round . (+) (uf * 86400000000) . (*) r . toRational $ microseconds i
+       in MkInterval
+            (toIntegralSaturating m)
+            (toIntegralSaturating d)
+            (toIntegralSaturating u)
+  | otherwise = Maybe.fromMaybe zero $ scaleInfinite r i
 
 -- | Renders an interval to a 'Builder'. This always has the same format:
 -- @"\@ A mon B day C hour D min E sec F us"@, where @A@, @B@, @C@, @D@, @E@,
@@ -746,13 +849,17 @@ fromComponent c = case c of
 -- | Converts a list of 'Component's to an 'Interval'. Returns 'Nothing' if any
 -- of the components would overflow, or if adding any of them together would
 -- overflow.
+--
+-- This uses 'addComponents' instead of 'add' because infinities can be written
+-- out in full, one component at a time. Both 'render' and PostgreSQL versions
+-- before 17 do that.
 fromComponents ::
   (Applicative.Alternative f, Traversable t) =>
   t Component ->
   f Interval
 fromComponents =
   maybe Applicative.empty pure
-    . (Monad.foldM add zero Monad.<=< traverse fromComponent)
+    . (Monad.foldM addComponents zero Monad.<=< traverse fromComponent)
 
 negateComponent :: Component -> Component
 negateComponent c = case c of
