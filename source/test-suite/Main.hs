@@ -456,8 +456,8 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
               let interval = exampleInterval example
               actual <- Postgres.withTransaction connection $ do
                 Monad.void $ Postgres.execute connection "set local intervalstyle = ?" [style]
-                Postgres.query connection "select ?" [interval]
-              actual `H.shouldBe` [Postgres.Only interval]
+                Postgres.query connection "select ?, cast(? as text)" (interval, interval)
+              actual `H.shouldBe` [(interval, field example)]
 
 data IntervalStyle
   = Iso8601
@@ -533,9 +533,9 @@ examples =
     mkExample 0 0 60e6 "PT1M" "00:01:00" "@ 1 min" "0:01:00",
     mkExample 0 0 (-60e6) "PT-1M" "-00:01:00" "@ 1 min ago" "-0:01:00",
     mkExample 0 0 120e6 "PT2M" "00:02:00" "@ 2 mins" "0:02:00",
-    mkExample 0 0 3600e6 "PT1H" "01:00:00" "@ 1 hour" "01:00:00",
-    mkExample 0 0 (-3600e6) "PT-1H" "-01:00:00" "@ 1 hour ago" "-01:00:00",
-    mkExample 0 0 7200e6 "PT2H" "02:00:00" "@ 2 hours" "02:00:00",
+    mkExample 0 0 3600e6 "PT1H" "01:00:00" "@ 1 hour" "1:00:00",
+    mkExample 0 0 (-3600e6) "PT-1H" "-01:00:00" "@ 1 hour ago" "-1:00:00",
+    mkExample 0 0 7200e6 "PT2H" "02:00:00" "@ 2 hours" "2:00:00",
     mkExample 0 0 86400e6 "PT24H" "24:00:00" "@ 24 hours" "24:00:00",
     mkExample 1 1 1e6 "P1M1DT1S" "1 mon 1 day 00:00:01" "@ 1 mon 1 day 1 sec" "+0-1 +1 +0:00:01",
     mkExample (-1) (-1) (-1e6) "P-1M-1DT-1S" "-1 mons -1 days -00:00:01" "@ 1 mon 1 day 1 sec ago" "-0-1 -1 -0:00:01",
