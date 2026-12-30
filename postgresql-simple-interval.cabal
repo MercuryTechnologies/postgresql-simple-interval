@@ -71,7 +71,8 @@ library
 test-suite postgresql-simple-interval-test-suite
   import: executable
   build-depends:
-    hspec ^>=2.11.12
+    hspec ^>=2.11.12,
+    persistent >=2.17 && <2.19,
 
   hs-source-dirs: source/test-suite
   main-is: Main.hs
