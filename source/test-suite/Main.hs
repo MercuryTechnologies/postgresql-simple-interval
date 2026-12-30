@@ -248,6 +248,13 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
     H.it "truncates extra precision" $ do
       I.fromTime mempty 0.0000009 `H.shouldBe` Just (I.MkInterval 0 0 0)
 
+    H.it "truncates negative extra precision toward zero" $ do
+      I.fromTime mempty (-0.0000009) `H.shouldBe` Just (I.MkInterval 0 0 0)
+      I.fromTime mempty (-0.0000019) `H.shouldBe` Just (I.MkInterval 0 0 (-1))
+
+    H.it "succeeds with a negative duration" $ do
+      I.fromTime mempty (-1.5) `H.shouldBe` Just (I.MkInterval 0 0 (-1500000))
+
     H.it "fails with microsecond overflow" $ do
       I.fromTime mempty 9223372036854.775808 `H.shouldBe` Nothing
 
@@ -263,6 +270,13 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
 
     H.it "truncates extra precision" $ do
       I.fromTimeSaturating mempty 0.0000009 `H.shouldBe` I.MkInterval 0 0 0
+
+    H.it "truncates negative extra precision toward zero" $ do
+      I.fromTimeSaturating mempty (-0.0000009) `H.shouldBe` I.MkInterval 0 0 0
+      I.fromTimeSaturating mempty (-0.0000019) `H.shouldBe` I.MkInterval 0 0 (-1)
+
+    H.it "works with a negative duration" $ do
+      I.fromTimeSaturating mempty (-1.5) `H.shouldBe` I.MkInterval 0 0 (-1500000)
 
     H.it "works with saturating microseconds" $ do
       I.fromTimeSaturating mempty 9223372036854.775808 `H.shouldBe` I.MkInterval 0 0 maxBound
