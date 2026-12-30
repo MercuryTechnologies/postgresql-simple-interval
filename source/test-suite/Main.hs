@@ -8,9 +8,12 @@ import qualified Data.Attoparsec.ByteString.Char8 as Attoparsec
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Lazy as LazyByteString
+import qualified Data.Either as Either
 import qualified Data.Int as Int
 import qualified Data.Proxy as Proxy
 import qualified Data.Time as Time
+import qualified Database.Persist as Persist
+import qualified Database.Persist.Sql as Persist
 import qualified Database.PostgreSQL.Simple as Postgres
 import qualified Database.PostgreSQL.Simple.Interval.Unstable as I
 import qualified Database.PostgreSQL.Simple.ToField as Postgres
@@ -267,6 +270,13 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
     H.it "truncates extra precision" $ do
       I.fromTime mempty 0.0000009 `H.shouldBe` Just (I.MkInterval 0 0 0)
 
+    H.it "truncates negative extra precision toward zero" $ do
+      I.fromTime mempty (-0.0000009) `H.shouldBe` Just (I.MkInterval 0 0 0)
+      I.fromTime mempty (-0.0000019) `H.shouldBe` Just (I.MkInterval 0 0 (-1))
+
+    H.it "succeeds with a negative duration" $ do
+      I.fromTime mempty (-1.5) `H.shouldBe` Just (I.MkInterval 0 0 (-1500000))
+
     H.it "fails with microsecond overflow" $ do
       I.fromTime mempty 9223372036854.775808 `H.shouldBe` Nothing
 
@@ -282,6 +292,13 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
 
     H.it "truncates extra precision" $ do
       I.fromTimeSaturating mempty 0.0000009 `H.shouldBe` I.MkInterval 0 0 0
+
+    H.it "truncates negative extra precision toward zero" $ do
+      I.fromTimeSaturating mempty (-0.0000009) `H.shouldBe` I.MkInterval 0 0 0
+      I.fromTimeSaturating mempty (-0.0000019) `H.shouldBe` I.MkInterval 0 0 (-1)
+
+    H.it "works with a negative duration" $ do
+      I.fromTimeSaturating mempty (-1.5) `H.shouldBe` I.MkInterval 0 0 (-1500000)
 
     H.it "works with saturating microseconds" $ do
       I.fromTimeSaturating mempty 9223372036854.775808 `H.shouldBe` I.MkInterval 0 0 maxBound
@@ -418,6 +435,22 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
       let actual = Attoparsec.parseOnly I.parse "invalid"
       actual `H.shouldBe` Left "Failed reading: empty"
 
+    Monad.forM_
+      [ "",
+        "infinityx",
+        "P",
+        "PT",
+        "P1DT",
+        "P1W",
+        "P1.5D",
+        "@ ",
+        "@ 1 month 2 days"
+      ]
+      $ \input -> do
+        H.it ("fails with " <> show input) $ do
+          let actual = Attoparsec.parseOnly I.parse input
+          actual `H.shouldBe` Left "Failed reading: empty"
+
     H.it "succeeds with implicit positive infinity" $ do
       let actual = Attoparsec.parseOnly I.parse "infinity"
       actual `H.shouldBe` Right (I.MkInterval maxBound maxBound maxBound)
@@ -458,6 +491,37 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
           let actual = Attoparsec.parseOnly I.parse input
           actual `H.shouldBe` Right (exampleInterval example)
 
+  H.describe "PersistField" $ do
+    H.describe "toPersistValue" $ do
+      H.it "produces an unescaped literal" $ do
+        let actual = Persist.toPersistValue $ I.MkInterval 1 (-2) 3000004
+        actual `H.shouldBe` Persist.PersistLiteral_ Persist.Unescaped "interval '@ +1 mon -2 day 0 hour 0 min +3 sec +4 us'"
+
+    H.describe "fromPersistValue" $ do
+      Monad.forM_ examples $ \example -> do
+        let interval = exampleInterval example
+        H.it ("round trips " <> show interval) $ do
+          Persist.fromPersistValue (Persist.toPersistValue interval) `H.shouldBe` Right interval
+
+      -- Literals are also accepted without the @interval '...'@ wrapper.
+      Monad.forM_ examples $ \example -> do
+        let input = examplePostgres example
+        H.it ("succeeds with escaped literal " <> show input) $ do
+          Persist.fromPersistValue (Persist.PersistLiteral_ Persist.Escaped input) `H.shouldBe` Right (exampleInterval example)
+
+      H.it "fails with a value that is not a literal" $ do
+        Persist.fromPersistValue (Persist.PersistText "1 day") `H.shouldSatisfy` Either.isLeft @_ @I.Interval
+
+      H.it "fails with a malformed escaped literal" $ do
+        Persist.fromPersistValue (Persist.PersistLiteral_ Persist.Escaped "invalid") `H.shouldSatisfy` Either.isLeft @_ @I.Interval
+
+      H.it "fails with a malformed unescaped literal" $ do
+        Persist.fromPersistValue (Persist.PersistLiteral_ Persist.Unescaped "interval 'invalid'") `H.shouldSatisfy` Either.isLeft @_ @I.Interval
+
+  H.describe "PersistFieldSql" $ do
+    H.it "uses the interval type" $ do
+      Persist.sqlType (Proxy.Proxy :: Proxy.Proxy I.Interval) `H.shouldBe` Persist.SqlOther "interval"
+
   H.describe "round trip" $ do
     Monad.forM_ examples $ \example -> do
       let interval = exampleInterval example
@@ -491,8 +555,8 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
               let interval = exampleInterval example
               actual <- Postgres.withTransaction connection $ do
                 Monad.void $ Postgres.execute connection "set local intervalstyle = ?" [style]
-                Postgres.query connection "select ?" [interval]
-              actual `H.shouldBe` [Postgres.Only interval]
+                Postgres.query connection "select ?, cast(? as text)" (interval, interval)
+              actual `H.shouldBe` [(interval, field example)]
 
 genInterval :: QuickCheck.Gen I.Interval
 genInterval = I.MkInterval <$> genIntegral <*> genIntegral <*> genIntegral
@@ -582,9 +646,9 @@ examples =
     mkExample 0 0 60e6 "PT1M" "00:01:00" "@ 1 min" "0:01:00",
     mkExample 0 0 (-60e6) "PT-1M" "-00:01:00" "@ 1 min ago" "-0:01:00",
     mkExample 0 0 120e6 "PT2M" "00:02:00" "@ 2 mins" "0:02:00",
-    mkExample 0 0 3600e6 "PT1H" "01:00:00" "@ 1 hour" "01:00:00",
-    mkExample 0 0 (-3600e6) "PT-1H" "-01:00:00" "@ 1 hour ago" "-01:00:00",
-    mkExample 0 0 7200e6 "PT2H" "02:00:00" "@ 2 hours" "02:00:00",
+    mkExample 0 0 3600e6 "PT1H" "01:00:00" "@ 1 hour" "1:00:00",
+    mkExample 0 0 (-3600e6) "PT-1H" "-01:00:00" "@ 1 hour ago" "-1:00:00",
+    mkExample 0 0 7200e6 "PT2H" "02:00:00" "@ 2 hours" "2:00:00",
     mkExample 0 0 86400e6 "PT24H" "24:00:00" "@ 24 hours" "24:00:00",
     mkExample 1 1 1e6 "P1M1DT1S" "1 mon 1 day 00:00:01" "@ 1 mon 1 day 1 sec" "+0-1 +1 +0:00:01",
     mkExample (-1) (-1) (-1e6) "P-1M-1DT-1S" "-1 mons -1 days -00:00:01" "@ 1 mon 1 day 1 sec ago" "-0-1 -1 -0:00:01",

@@ -464,16 +464,18 @@ intoTime x =
 -- >>> fromTime mempty 9223372036854.775808
 -- Nothing
 --
--- Note that this truncates extra precision.
+-- Note that this truncates extra precision toward zero.
 --
 -- >>> fromTime mempty 0.0000009
+-- Just (MkInterval {months = 0, days = 0, microseconds = 0})
+-- >>> fromTime mempty (-0.0000009)
 -- Just (MkInterval {months = 0, days = 0, microseconds = 0})
 fromTime :: Time.CalendarDiffDays -> Time.NominalDiffTime -> Maybe Interval
 fromTime x y =
   MkInterval
     <$> Bits.toIntegralSized (Time.cdMonths x)
     <*> Bits.toIntegralSized (Time.cdDays x)
-    <*> Bits.toIntegralSized (fromMicro . realToFrac $ Time.nominalDiffTimeToSeconds y)
+    <*> Bits.toIntegralSized (truncateToMicroseconds $ Time.nominalDiffTimeToSeconds y)
 
 -- | Like 'fromTime' but uses saturating arithmetic rather than returning
 -- 'Maybe'.
@@ -481,19 +483,21 @@ fromTime x y =
 -- >>> fromTimeSaturating ('Time.CalendarDiffDays' 1 2) 3
 -- MkInterval {months = 1, days = 2, microseconds = 3000000}
 -- >>> fromTimeSaturating mempty 9223372036854.775808
--- MkInterval {months = 1, days = 2, microseconds = 9223372036854775807}
+-- MkInterval {months = 0, days = 0, microseconds = 9223372036854775807}
 fromTimeSaturating :: Time.CalendarDiffDays -> Time.NominalDiffTime -> Interval
 fromTimeSaturating x y =
   MkInterval
     (toIntegralSaturating $ Time.cdMonths x)
     (toIntegralSaturating $ Time.cdDays x)
-    (toIntegralSaturating . fromMicro . realToFrac $ Time.nominalDiffTimeToSeconds y)
+    (toIntegralSaturating . truncateToMicroseconds $ Time.nominalDiffTimeToSeconds y)
 
 intoMicro :: Integer -> Fixed.Micro
 intoMicro = Fixed.MkFixed
 
-fromMicro :: Fixed.Micro -> Integer
-fromMicro (Fixed.MkFixed x) = x
+-- | Converts seconds into whole microseconds, truncating toward zero. Note that
+-- 'realToFrac' would round toward negative infinity instead.
+truncateToMicroseconds :: Fixed.Pico -> Integer
+truncateToMicroseconds (Fixed.MkFixed picoseconds) = quot picoseconds 1000000
 
 -- | Scales an interval by the given ratio.
 --
@@ -597,21 +601,22 @@ render x =
         <> " us"
 
 -- | Parses an interval. This is not a general purpose parser. It only supports
--- the formats that PostgreSQL generates.
+-- the formats that PostgreSQL generates. It fails unless it can consume all of
+-- the input.
 parse :: A.Parser Interval
 parse =
   -- Start with parsers that have non-empty prefixes, in order to avoid
   -- ambiguity. Neither of the `postgres` nor `sql_standard` interval styles
   -- have a prefix (or suffix), so whichever one is attempted first needs to
   -- make sure it has consumed all of the input.
-  A.choice $
+  A.choice . fmap (<* A.endOfInput) $
     parseInfinities
       : fmap
         (fromComponents =<<)
         [ parseIso8601,
           parsePostgresVerbose,
-          parsePostgres <* A.endOfInput,
-          parseSqlStandard <* A.endOfInput
+          parsePostgres,
+          parseSqlStandard
         ]
 
 parseInfinities :: A.Parser Interval
@@ -636,19 +641,19 @@ parseIso8601 = do
         ]
   times <- A.option [] $ do
     Monad.void "T"
-    A.many' $
+    A.many1' $
       A.choice
         [ Hours <$> A.signed A.decimal <* "H",
           Minutes <$> A.signed A.decimal <* "M",
           Seconds <$> A.signed A.scientific <* "S"
         ]
-  pure $ dates <> times
+  requireComponents $ dates <> times
 
 parsePostgresVerbose :: A.Parser [Component]
 parsePostgresVerbose = do
   Monad.void "@ "
   components <-
-    flip A.sepBy " " $
+    flip A.sepBy1 " " $
       A.choice
         [ Years <$> A.signed A.decimal <* maybePlural " year",
           Weeks <$> A.signed A.decimal <* maybePlural " week",
@@ -673,7 +678,7 @@ parsePostgres = do
           Days <$> A.signed A.decimal <* maybePlural " day"
         ]
   time <- A.option [] $ A.skipSpace *> parseTime
-  pure $ dates <> time
+  requireComponents $ dates <> time
 
 parseSqlStandard :: A.Parser [Component]
 parseSqlStandard = do
@@ -701,6 +706,9 @@ parseTime = do
   minutes <- Minutes <$> A.decimal <* ":"
   seconds <- Seconds <$> A.scientific
   pure $ negateComponentsWhen (sign == "-") [hours, minutes, seconds]
+
+requireComponents :: [Component] -> A.Parser [Component]
+requireComponents components = components <$ Monad.guard (not $ null components)
 
 parseSign :: A.Parser ByteString.ByteString
 parseSign = A.choice ["-", "+", ""]
