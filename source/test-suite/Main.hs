@@ -399,6 +399,22 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
       let actual = Attoparsec.parseOnly I.parse "invalid"
       actual `H.shouldBe` Left "Failed reading: empty"
 
+    Monad.forM_
+      [ "",
+        "infinityx",
+        "P",
+        "PT",
+        "P1DT",
+        "P1W",
+        "P1.5D",
+        "@ ",
+        "@ 1 month 2 days"
+      ]
+      $ \input -> do
+        H.it ("fails with " <> show input) $ do
+          let actual = Attoparsec.parseOnly I.parse input
+          actual `H.shouldBe` Left "Failed reading: empty"
+
     H.it "succeeds with implicit positive infinity" $ do
       let actual = Attoparsec.parseOnly I.parse "infinity"
       actual `H.shouldBe` Right (I.MkInterval maxBound maxBound maxBound)
