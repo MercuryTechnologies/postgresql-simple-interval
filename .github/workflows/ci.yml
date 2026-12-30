@@ -102,7 +102,7 @@ jobs:
         with:
           key: ${{ matrix.os }}-${{ matrix.ghc }}-${{ hashFiles('cabal.project.freeze') }}
           path: |
-            ${{ matrix.os == 'windows' && '~\AppData\Roaming\cabal' || '~/.local/state/cabal' }}
+            ${{ matrix.os == 'windows' && 'C:\cabal\store' || '~/.local/state/cabal' }}
           restore-keys: ${{ matrix.os }}-${{ matrix.ghc }}-
       - run: cabal --builddir=${{ env.BUILDDIR }} build --only-download
       - run: cabal --builddir=${{ env.BUILDDIR }} build --only-dependencies
