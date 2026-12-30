@@ -66,6 +66,25 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
       let actual = I.add (I.fromMicroseconds minBound) (I.fromMicroseconds (-1))
       actual `H.shouldBe` Nothing
 
+    Monad.forM_ infinities $ \(name, infinity, opposite) -> do
+      H.it ("keeps " <> name <> " when adding a finite interval") $ do
+        I.add infinity (I.fromDays 1) `H.shouldBe` Just infinity
+        I.add infinity (I.fromDays (-1)) `H.shouldBe` Just infinity
+        I.add (I.fromDays 1) infinity `H.shouldBe` Just infinity
+        I.add (I.fromDays (-1)) infinity `H.shouldBe` Just infinity
+
+      H.it ("keeps " <> name <> " when adding it to itself") $ do
+        I.add infinity infinity `H.shouldBe` Just infinity
+
+      H.it ("fails when adding the opposite of " <> name) $ do
+        I.add infinity opposite `H.shouldBe` Nothing
+
+    H.it "fails when finite intervals add up to positive infinity" $ do
+      I.add (I.MkInterval maxBound maxBound 0) (I.fromMicroseconds maxBound) `H.shouldBe` Nothing
+
+    H.it "fails when finite intervals add up to negative infinity" $ do
+      I.add (I.MkInterval minBound minBound 0) (I.fromMicroseconds minBound) `H.shouldBe` Nothing
+
     H.describe "addSaturating" $ do
       H.it "succeeds without saturating" $ do
         let actual = I.addSaturating (I.MkInterval 1 2 3) (I.MkInterval 4 5 6)
@@ -94,6 +113,25 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
       H.it "succeeds with saturating negative microsecond" $ do
         let actual = I.addSaturating (I.fromMicroseconds minBound) (I.fromMicroseconds (-1))
         actual `H.shouldBe` I.MkInterval 0 0 minBound
+
+      Monad.forM_ infinities $ \(name, infinity, opposite) -> do
+        H.it ("keeps " <> name <> " when adding a finite interval") $ do
+          I.addSaturating infinity (I.fromDays 1) `H.shouldBe` infinity
+          I.addSaturating infinity (I.fromDays (-1)) `H.shouldBe` infinity
+          I.addSaturating (I.fromDays 1) infinity `H.shouldBe` infinity
+          I.addSaturating (I.fromDays (-1)) infinity `H.shouldBe` infinity
+
+        H.it ("keeps " <> name <> " when adding it to itself") $ do
+          I.addSaturating infinity infinity `H.shouldBe` infinity
+
+        H.it ("returns zero when adding the opposite of " <> name) $ do
+          I.addSaturating infinity opposite `H.shouldBe` I.zero
+
+      H.it "saturates finite intervals to positive infinity" $ do
+        I.addSaturating (I.MkInterval maxBound maxBound 0) (I.fromMicroseconds maxBound) `H.shouldBe` I.infinity
+
+      H.it "saturates finite intervals to negative infinity" $ do
+        I.addSaturating (I.MkInterval minBound minBound 0) (I.fromMicroseconds minBound) `H.shouldBe` I.negativeInfinity
 
   H.describe "fromMicroseconds" $ do
     H.it "works" $ do
@@ -246,6 +284,13 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
     H.it "fails with microsecond overflow" $ do
       I.negate (I.MkInterval 0 0 minBound) `H.shouldBe` Nothing
 
+    Monad.forM_ infinities $ \(name, infinity, opposite) -> do
+      H.it ("flips " <> name) $ do
+        I.negate infinity `H.shouldBe` Just opposite
+
+    H.it "fails when negating a finite interval would be infinite" $ do
+      I.negate (I.MkInterval (-maxBound) (-maxBound) (-maxBound)) `H.shouldBe` Nothing
+
   H.describe "negateSaturating" $ do
     H.it "succeeds without saturating" $ do
       I.negateSaturating (I.MkInterval 1 2 3) `H.shouldBe` I.MkInterval (-1) (-2) (-3)
@@ -258,6 +303,13 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
 
     H.it "succeeds with saturating microsecond" $ do
       I.negateSaturating (I.MkInterval 0 0 minBound) `H.shouldBe` I.MkInterval 0 0 maxBound
+
+    Monad.forM_ infinities $ \(name, infinity, opposite) -> do
+      H.it ("flips " <> name) $ do
+        I.negateSaturating infinity `H.shouldBe` opposite
+
+    H.it "saturates a finite interval to infinity" $ do
+      I.negateSaturating (I.MkInterval (-maxBound) (-maxBound) (-maxBound)) `H.shouldBe` I.infinity
 
   H.describe "intoTime" $ do
     H.it "works" $ do
@@ -361,6 +413,25 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
       H.it "fails with overflow" $ do
         I.scale 2 (I.MkInterval 1073741824 0 0) `H.shouldBe` Nothing
 
+    H.describe "infinities" $ do
+      Monad.forM_ infinities $ \(name, infinity, opposite) -> do
+        H.it ("keeps " <> name <> " with a positive factor") $ do
+          I.scale 0.5 infinity `H.shouldBe` Just infinity
+          I.scale 2 infinity `H.shouldBe` Just infinity
+
+        H.it ("flips " <> name <> " with a negative factor") $ do
+          I.scale (-0.5) infinity `H.shouldBe` Just opposite
+          I.scale (-2) infinity `H.shouldBe` Just opposite
+
+        H.it ("fails to scale " <> name <> " by zero") $ do
+          I.scale 0 infinity `H.shouldBe` Nothing
+
+      H.it "fails when scaling a finite interval would be positive infinity" $ do
+        I.scale (-1) (I.MkInterval (-maxBound) (-maxBound) (-maxBound)) `H.shouldBe` Nothing
+
+      H.it "fails when scaling a finite interval would be negative infinity" $ do
+        I.scale 2 (I.MkInterval (-1073741824) (-1073741824) (-4611686018427387904)) `H.shouldBe` Nothing
+
   H.describe "scaleSaturating" $ do
     H.describe "microseconds" $ do
       H.it "scales up" $ do
@@ -412,6 +483,25 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
 
       H.it "saturates with overflow" $ do
         I.scaleSaturating 2 (I.MkInterval 1073741824 0 0) `H.shouldBe` I.MkInterval 2147483647 0 0
+
+    H.describe "infinities" $ do
+      Monad.forM_ infinities $ \(name, infinity, opposite) -> do
+        H.it ("keeps " <> name <> " with a positive factor") $ do
+          I.scaleSaturating 0.5 infinity `H.shouldBe` infinity
+          I.scaleSaturating 2 infinity `H.shouldBe` infinity
+
+        H.it ("flips " <> name <> " with a negative factor") $ do
+          I.scaleSaturating (-0.5) infinity `H.shouldBe` opposite
+          I.scaleSaturating (-2) infinity `H.shouldBe` opposite
+
+        H.it ("returns zero when scaling " <> name <> " by zero") $ do
+          I.scaleSaturating 0 infinity `H.shouldBe` I.zero
+
+      H.it "saturates a finite interval to positive infinity" $ do
+        I.scaleSaturating 2 (I.MkInterval 1073741824 1073741824 4611686018427387904) `H.shouldBe` I.infinity
+
+      H.it "saturates a finite interval to negative infinity" $ do
+        I.scaleSaturating (-2) (I.MkInterval 1073741825 1073741825 4611686018427387905) `H.shouldBe` I.negativeInfinity
 
   H.describe "render" $ do
     H.it "works with zero" $ do
@@ -485,7 +575,7 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
         actual `H.shouldBe` Right (I.MkInterval 0 28 0)
 
     Monad.forM_ intervalStyles $ \(_, field) ->
-      Monad.forM_ examples $ \example -> do
+      Monad.forM_ (examples <> infiniteExamples) $ \example -> do
         let input = field example
         H.it ("succeeds with " <> show input) $ do
           let actual = Attoparsec.parseOnly I.parse input
@@ -523,7 +613,7 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
       Persist.sqlType (Proxy.Proxy :: Proxy.Proxy I.Interval) `H.shouldBe` Persist.SqlOther "interval"
 
   H.describe "round trip" $ do
-    Monad.forM_ examples $ \example -> do
+    Monad.forM_ (examples <> infiniteExamples) $ \example -> do
       let interval = exampleInterval example
       let input = LazyByteString.toStrict . Builder.toLazyByteString $ I.render interval
       H.it ("succeeds with " <> show input) $ do
@@ -549,6 +639,14 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
   H.describe "integration" $ do
     Monad.forM_ intervalStyles $ \(style, field) -> do
       H.describe ("with style " <> show style) $ do
+        Monad.forM_ infinities $ \(name, infinity, _) -> do
+          H.it ("round trips " <> name) $ do
+            Postgres.withConnect Postgres.defaultConnectInfo $ \connection -> do
+              actual <- Postgres.withTransaction connection $ do
+                Monad.void $ Postgres.execute connection "set local intervalstyle = ?" [style]
+                Postgres.query connection "select ?" [infinity]
+              actual `H.shouldBe` [Postgres.Only infinity]
+
         Monad.forM_ examples $ \example -> do
           H.it ("round trips " <> show (field example)) $ do
             Postgres.withConnect Postgres.defaultConnectInfo $ \connection -> do
@@ -571,6 +669,13 @@ genIntegral =
       QuickCheck.arbitrarySizedIntegral,
       QuickCheck.elements [minBound, maxBound]
     ]
+
+-- | The name of each infinity, its value, and the opposite infinity.
+infinities :: [(String, I.Interval, I.Interval)]
+infinities =
+  [ ("positive infinity", I.infinity, I.negativeInfinity),
+    ("negative infinity", I.negativeInfinity, I.infinity)
+  ]
 
 data IntervalStyle
   = Iso8601
@@ -666,4 +771,12 @@ examples =
     mkExample 0 minBound 0 "P-2147483648D" "-2147483648 days" "@ 2147483648 days ago" "-2147483648 0:00:00",
     mkExample 0 0 maxBound "PT2562047788H54.775807S" "2562047788:00:54.775807" "@ 2562047788 hours 54.775807 secs" "2562047788:00:54.775807",
     mkExample 0 0 minBound "PT-2562047788H-54.775808S" "-2562047788:00:54.775808" "@ 2562047788 hours 54.775808 secs ago" "-2562047788:00:54.775808"
+  ]
+
+-- | PostgreSQL 15 and 16 write out infinities in full, like any other interval.
+-- Later versions write @infinity@ and @-infinity@ instead.
+infiniteExamples :: [Example]
+infiniteExamples =
+  [ mkExample maxBound maxBound maxBound "P178956970Y7M2147483647DT2562047788H54.775807S" "178956970 years 7 mons 2147483647 days 2562047788:00:54.775807" "@ 178956970 years 7 mons 2147483647 days 2562047788 hours 54.775807 secs" "+178956970-7 +2147483647 +2562047788:00:54.775807",
+    mkExample minBound minBound minBound "P-178956970Y-8M-2147483648DT-2562047788H-54.775808S" "-178956970 years -8 mons -2147483648 days -2562047788:00:54.775808" "@ 178956970 years 8 mons 2147483648 days 2562047788 hours 54.775808 secs ago" "-178956970-8 -2147483648 -2562047788:00:54.775808"
   ]
