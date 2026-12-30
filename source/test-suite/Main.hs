@@ -8,9 +8,12 @@ import qualified Data.Attoparsec.ByteString.Char8 as Attoparsec
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Lazy as LazyByteString
+import qualified Data.Either as Either
 import qualified Data.Int as Int
 import qualified Data.Proxy as Proxy
 import qualified Data.Time as Time
+import qualified Database.Persist as Persist
+import qualified Database.Persist.Sql as Persist
 import qualified Database.PostgreSQL.Simple as Postgres
 import qualified Database.PostgreSQL.Simple.Interval.Unstable as I
 import qualified Database.PostgreSQL.Simple.ToField as Postgres
@@ -438,6 +441,37 @@ spec = H.describe "Database.PostgreSQL.Simple.Interval" $ do
         H.it ("succeeds with " <> show input) $ do
           let actual = Attoparsec.parseOnly I.parse input
           actual `H.shouldBe` Right (exampleInterval example)
+
+  H.describe "PersistField" $ do
+    H.describe "toPersistValue" $ do
+      H.it "produces an unescaped literal" $ do
+        let actual = Persist.toPersistValue $ I.MkInterval 1 (-2) 3000004
+        actual `H.shouldBe` Persist.PersistLiteral_ Persist.Unescaped "interval '@ +1 mon -2 day 0 hour 0 min +3 sec +4 us'"
+
+    H.describe "fromPersistValue" $ do
+      Monad.forM_ examples $ \example -> do
+        let interval = exampleInterval example
+        H.it ("round trips " <> show interval) $ do
+          Persist.fromPersistValue (Persist.toPersistValue interval) `H.shouldBe` Right interval
+
+      -- Literals are also accepted without the @interval '...'@ wrapper.
+      Monad.forM_ examples $ \example -> do
+        let input = examplePostgres example
+        H.it ("succeeds with escaped literal " <> show input) $ do
+          Persist.fromPersistValue (Persist.PersistLiteral_ Persist.Escaped input) `H.shouldBe` Right (exampleInterval example)
+
+      H.it "fails with a value that is not a literal" $ do
+        Persist.fromPersistValue (Persist.PersistText "1 day") `H.shouldSatisfy` Either.isLeft @_ @I.Interval
+
+      H.it "fails with a malformed escaped literal" $ do
+        Persist.fromPersistValue (Persist.PersistLiteral_ Persist.Escaped "invalid") `H.shouldSatisfy` Either.isLeft @_ @I.Interval
+
+      H.it "fails with a malformed unescaped literal" $ do
+        Persist.fromPersistValue (Persist.PersistLiteral_ Persist.Unescaped "interval 'invalid'") `H.shouldSatisfy` Either.isLeft @_ @I.Interval
+
+  H.describe "PersistFieldSql" $ do
+    H.it "uses the interval type" $ do
+      Persist.sqlType (Proxy.Proxy :: Proxy.Proxy I.Interval) `H.shouldBe` Persist.SqlOther "interval"
 
   H.describe "round trip" $ do
     Monad.forM_ examples $ \example -> do
